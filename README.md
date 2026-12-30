@@ -1,0 +1,109 @@
+# GPU Widget
+
+A tiny, always-on-top desktop widget for Windows that shows live NVIDIA GPU
+statistics — built for keeping an eye on the **effective GPU usage when
+running local LLMs**.
+
+Zero dependencies: pure Python 3 standard library (tkinter UI, `nvidia-smi`
+for GPU data, Win32 API for CPU load). One file, no pip installs, no build
+step.
+
+![Widget showing GPU utilization, VRAM, temperature, power, P-state and
+active GPU processes](docs/screenshot.png)
+
+> *Add your own screenshot to `docs/screenshot.png` — the widget is small
+> and easy to capture.*
+
+## Features
+
+- **GPU utilization** as a big number plus a rolling sparkline (last ~2 min)
+- **VRAM usage** with a color-coded meter (green → yellow → red)
+- **Temperature**, **fan speed**, **PCIe link generation**
+- **Power draw vs. power limit** in watts
+- **P-State** — the GPU's idle/power state (P0 = max performance,
+  P8 = deepest idle). A local LLM keeps the card at P0 while it is loaded
+  and serving.
+- **Graphics / memory clocks**
+- **Encoder / decoder utilization** (useful for video workloads)
+- **Overall CPU load** for comparison
+- **AI panel**: lists the compute processes currently holding GPU memory
+  (e.g. `ollama.exe`, `python.exe` running llama.cpp) with their VRAM, and
+  tracks the **average GPU utilization of the current AI session** — so you
+  can see how much compute your LLM actually gets, not just the instant
+  number.
+- Always-on-top, semi-transparent, draggable, right-click menu to change
+  refresh rate or exit
+
+## Requirements
+
+- Windows 10/11
+- An **NVIDIA GPU** with drivers installed (`nvidia-smi` must be available —
+  it ships with the driver and normally lives in `C:\Windows\System32`)
+- **Python 3.9+** with tkinter (the standard installer from
+  [python.org](https://www.python.org/downloads/) includes it)
+
+## Usage
+
+```bat
+python gpu_widget.py
+```
+
+or double-click **`launch_gpu_widget.bat`** (runs without a console window).
+
+Diagnostics — print one sample of every metric and exit:
+
+```bat
+python gpu_widget.py --check
+```
+
+### Controls
+
+| Action | Effect |
+| --- | --- |
+| Drag the title bar | Move the widget |
+| Right-click | Menu: always-on-top, refresh interval, reset history, exit |
+
+## What the metrics mean
+
+| Metric | Meaning |
+| --- | --- |
+| GPU | 3D/compute utilization — how busy the shader cores are |
+| VRAM | Allocated vs. total video memory. A loaded LLM reserves most of it |
+| Temp | GPU die temperature (°C) |
+| Power | Current draw vs. configured power limit |
+| P-State | Performance state; P0 is max performance, higher numbers are deeper idle. This is the GPU equivalent of a CPU idle state |
+| Clocks | Current graphics / memory clock speeds |
+| Enc/Dec | Hardware video encode/decode engine load |
+| CPU | Overall processor load |
+| AI ACTIVE | At least one compute process is using the GPU |
+| AI session | Average GPU utilization since a compute process appeared — the number that tells you how hard your LLM is actually working |
+
+### A note on "C-States"
+
+C-States are a **CPU** power concept and are not exposed per-core by Windows
+to ordinary userspace APIs, so this widget shows the GPU's own idle states
+(**P-States**) plus overall CPU load instead.
+
+## Tips for LLM monitoring
+
+- If **VRAM is nearly full but GPU % is low**, you are memory-bandwidth
+  bound — typical for token generation with small batches.
+- If **GPU % is high during prompt processing** and drops while generating,
+  that is normal for llama.cpp/Ollama-style inference.
+- A model staying resident shows up in the AI panel even while idle; the
+  "AI session" average covers the whole time it was loaded.
+
+## Project layout
+
+```
+gpu-widget/
+├── gpu_widget.py           # the whole widget (single file)
+├── launch_gpu_widget.bat   # start without a console window
+├── README.md
+├── LICENSE                 # MIT
+└── .gitignore
+```
+
+## License
+
+[MIT](LICENSE)
