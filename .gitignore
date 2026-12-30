@@ -8,3 +8,5 @@ build/
 *.spec
 .idea/
 .vscode/
+
+dist_native/gpu_check_last.txt
