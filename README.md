@@ -46,19 +46,39 @@ active GPU processes](docs/screenshot.png)
 - **Python 3.9+** with tkinter (the standard installer from
   [python.org](https://www.python.org/downloads/) includes it)
 
-## Standalone .exe (no Python required)
+## Native build (recommended)
 
-Build a single-file Windows executable with [PyInstaller](https://pyinstaller.org):
+The C# source (`gpu_widget.cs`) is a 1:1 port of the Python widget and
+compiles with the C# compiler built into Windows — no SDK, no runtime
+install, no dependencies. The result is a single ~50 KB `.exe`:
+
+```
+build_native.bat
+```
+
+(or manually:)
+
+```
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe ^
+  /codepage:65001 /out:dist_native\GpuWidget.exe gpu_widget.cs ^
+  /reference:System.dll /reference:System.Core.dll ^
+  /reference:System.Windows.Forms.dll /reference:System.Drawing.dll ^
+  /reference:"C:\Windows\Microsoft.NET\assembly\GAC_MSIL\System.Net.Http\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Net.Http.dll"
+```
+
+Check a one-shot data sample with `GpuWidget.exe --check` (also written
+to `dist_native\gpu_check_last.txt`).
+
+### Python version (alternative)
+
+`gpu_widget.py` is the original implementation (Python 3.8+, tkinter,
+zero dependencies) and stays feature-identical. To bundle it as a
+single-file exe (~11 MB), use [PyInstaller](https://pyinstaller.org):
 
 ```
 pip install pyinstaller
 pyinstaller --onefile --noconsole --name GpuWidget gpu_widget.py
 ```
-
-The result is `dist\GpuWidget.exe` (~11 MB) — drop it anywhere, put a
-shortcut in `shell:startup`, done. Some antivirus tools flag PyInstaller
-one-file exes; if yours complains, build from source instead or add an
-exclusion.
 
 ## Usage
 
