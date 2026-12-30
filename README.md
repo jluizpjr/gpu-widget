@@ -63,6 +63,20 @@ python gpu_widget.py --check
 | Drag the title bar | Move the widget |
 | Right-click | Menu: always-on-top, refresh interval, reset history, exit |
 
+### Start without a console window
+
+`launch_gpu_widget.bat` uses `pythonw.exe`, so no black console window
+appears behind the widget. Run it directly or create a desktop shortcut to
+it.
+
+### Auto-start at login
+
+1. Press `Win + R`, type `shell:startup` and press Enter.
+2. Place a shortcut to `launch_gpu_widget.bat` in that folder.
+
+The widget will then start (console-free) every time you log in. To stop
+it from starting automatically, delete the shortcut from the Startup folder.
+
 ## What the metrics mean
 
 | Metric | Meaning |
