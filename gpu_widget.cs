@@ -1,4 +1,4 @@
-﻿// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // GPU Widget - native C# WinForms port of gpu_widget.py
 //
 // A tiny always-on-top desktop widget for Windows. Shows live NVIDIA GPU
@@ -26,6 +26,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
@@ -755,14 +756,15 @@ class SparkControl : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Theme.BarBg;
-        Size = new Size(150, 44);
+        BackColor = Theme.Bg;
+        Size = new Size(140, 34);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
-        g.Clear(Theme.BarBg);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.Clear(Theme.Bg);
         int w = ClientSize.Width;
         int h = ClientSize.Height;
         if (Data.Count == 0) return;
@@ -775,13 +777,28 @@ class SparkControl : Control
             if (v < 0.0) v = 0.0;
             if (v > 100.0) v = 100.0;
             float x = (float)(i * step);
-            float y = (float)(h - 2 - (v / 100.0) * (h - 4));
+            float y = (float)(h - 2 - (v / 100.0) * (h - 5));
             points[i] = new PointF(x, y);
         }
         double last = Data[Data.Count - 1];
         Color color = last < 70 ? Theme.Accent : (last < 90 ? Theme.Warn : Theme.Hot);
-        using (Pen pen = new Pen(color, 2))
+
+        // soft translucent fill under the curve
+        if (Data.Count > 1)
         {
+            List<PointF> poly = new List<PointF>(points);
+            poly.Add(new PointF(points[points.Length - 1].X, h - 1));
+            poly.Add(new PointF(points[0].X, h - 1));
+            Color fill = Color.FromArgb(38, color);
+            using (SolidBrush brush = new SolidBrush(fill))
+            {
+                g.FillPolygon(brush, poly.ToArray());
+            }
+        }
+        using (Pen pen = new Pen(color, 1.6f))
+        {
+            pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+            pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
             g.DrawLines(pen, points);
         }
         using (Pen basePen = new Pen(Theme.BarBg, 1))
@@ -809,16 +826,30 @@ class MemBarControl : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Theme.BarBg;
-        Size = new Size(290, 10);
+        BackColor = Theme.Bg;
+        Size = new Size(296, 5);
+    }
+
+    private static GraphicsPath RoundedRect(RectangleF r, float radius)
+    {
+        float d = radius * 2.0f;
+        GraphicsPath p = new GraphicsPath();
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
-        g.Clear(Theme.BarBg);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.Clear(Theme.Bg);
         int w = ClientSize.Width;
         int h = ClientSize.Height;
+        if (w <= 0 || h <= 0) return;
         if (!Total.HasValue || Total.Value <= 0) return;
 
         double ai = AiMem.HasValue ? AiMem.Value : 0.0;
@@ -838,17 +869,33 @@ class MemBarControl : Control
             Seg s; s.Value = Used.Value; s.Color = color; segments.Add(s);
         }
 
-        double x = 0.0;
-        foreach (Seg seg in segments)
+        float radius = h / 2.0f;
+        // track
+        using (GraphicsPath track = RoundedRect(
+                   new RectangleF(0, 0, w, h), radius))
+        using (SolidBrush brush = new SolidBrush(Theme.BarBg))
         {
-            double x2 = x + (seg.Value / Total.Value) * w;
-            if (x2 > w) x2 = w;
-            using (SolidBrush brush = new SolidBrush(seg.Color))
-            {
-                g.FillRectangle(brush, (float)x, 0, (float)(x2 - x), h);
-            }
-            x = x2;
+            g.FillPath(brush, track);
         }
+        // segments clipped to the rounded track
+        Region old = g.Clip;
+        using (GraphicsPath track = RoundedRect(
+                   new RectangleF(0, 0, w, h), radius))
+        {
+            g.SetClip(track, System.Drawing.Drawing2D.CombineMode.Replace);
+            double x = 0.0;
+            foreach (Seg seg in segments)
+            {
+                double x2 = x + (seg.Value / Total.Value) * w;
+                if (x2 > w) x2 = w;
+                using (SolidBrush brush = new SolidBrush(seg.Color))
+                {
+                    g.FillRectangle(brush, (float)x, 0, (float)(x2 - x), h);
+                }
+                x = x2;
+            }
+        }
+        g.Clip = old;
     }
 }
 
@@ -864,14 +911,14 @@ class StatRow : Panel
     public StatRow(string label, int width)
     {
         BackColor = Theme.Bg;
-        Height = 20;
+        Height = 19;
         Width = width;
         Lbl = new Label();
         Lbl.AutoSize = true;
         Lbl.Text = label;
         Lbl.ForeColor = Theme.Dim;
         Lbl.BackColor = Theme.Bg;
-        Lbl.Font = new Font("Consolas", 9f);
+        Lbl.Font = new Font("Consolas", 8.5f);
         Lbl.Left = 12;
         Lbl.Top = 2;
         Val = new Label();
@@ -879,11 +926,11 @@ class StatRow : Panel
         Val.Text = "--";
         Val.ForeColor = Theme.Fg;
         Val.BackColor = Theme.Bg;
-        Val.Font = new Font("Consolas", 10f, FontStyle.Bold);
+        Val.Font = new Font("Consolas", 9.5f, FontStyle.Bold);
         Val.Left = 12;
         Val.Top = 0;
         Val.Width = width - 24;
-        Val.Height = 20;
+        Val.Height = 19;
         Val.TextAlign = ContentAlignment.MiddleRight;
         Controls.Add(Lbl);
         Controls.Add(Val);
@@ -896,7 +943,8 @@ class StatRow : Panel
 
 class GpuWidgetForm : Form
 {
-    private const int FormWidth = 314;
+    private const int FormWidth = 320;
+    private const int Pad = 12;
 
     private readonly GpuMonitor _monitor;
     private readonly List<double> _historyUtil = new List<double>();
@@ -906,15 +954,26 @@ class GpuWidgetForm : Form
     private bool _errorShown = false;
     private GpuData _lastData = null;
 
+    // shared fonts
+    private readonly Font _fontMicro = new Font("Consolas", 8f);
+    private readonly Font _fontSmall = new Font("Consolas", 8.5f);
+    private readonly Font _fontName = new Font("Consolas", 10.5f, FontStyle.Bold);
+    private readonly Font _fontUtil = new Font("Consolas", 20f, FontStyle.Bold);
+
     // controls
-    private Panel _titleBar;
-    private Label _lblTitle;
+    private Label _lblIdx;
+    private Label _lblName;
     private Label _lblAiDot;
     private Label _lblUtil;
     private Label _lblUtilNote;
     private SparkControl _spark;
+    private Panel _sep1;
+    private Panel _sep2;
     private MemBarControl _memBar;
-    private Label _lblMem;
+    private Label _lblMemCap;
+    private Label _lblMemVal;
+    private Label _lblLegAi;
+    private Label _lblLegOther;
     private StatRow _vTemp, _vPower, _vPState, _vClocks, _vFan, _vPcie, _vEncDec, _vCpu;
     private Label _lblAiTitle;
     private readonly List<Control> _aiLines = new List<Control>();
@@ -926,6 +985,7 @@ class GpuWidgetForm : Form
         new System.Windows.Forms.Timer();
     private Control _tipPending = null;
     private string _tipPendingKey = "";
+    private string _tipPendingExtra = "";
     private TooltipForm _tipForm = null;
 
     // drag state
@@ -964,30 +1024,33 @@ class GpuWidgetForm : Form
         ShowInTaskbar = true;
         Font = new Font("Consolas", 9f);
 
-        // Title bar (drag handle)
-        _titleBar = new Panel();
-        _titleBar.BackColor = Theme.TitleBg;
-        _titleBar.Height = 26;
-        _titleBar.Width = FormWidth;
-        _titleBar.Location = new Point(0, 0);
-        _lblTitle = new Label();
-        _lblTitle.AutoSize = true;
-        _lblTitle.Text = Consts.AppTitle;
-        _lblTitle.BackColor = Theme.TitleBg;
-        _lblTitle.ForeColor = Theme.Fg;
-        _lblTitle.Font = new Font("Consolas", 11f, FontStyle.Bold);
-        _lblTitle.Left = 10;
-        _lblTitle.Top = 4;
+        // Header: GPU index + short name + AI indicator
+        _lblIdx = new Label();
+        _lblIdx.AutoSize = true;
+        _lblIdx.Text = "GPU 0";
+        _lblIdx.BackColor = Theme.Bg;
+        _lblIdx.ForeColor = Theme.Dim;
+        _lblIdx.Font = _fontMicro;
+        _lblIdx.Left = Pad;
+        Controls.Add(_lblIdx);
+
+        _lblName = new Label();
+        _lblName.AutoSize = false;
+        _lblName.Text = "Unknown GPU";
+        _lblName.BackColor = Theme.Bg;
+        _lblName.ForeColor = Theme.Fg;
+        _lblName.Font = _fontName;
+        _lblName.Height = 20;
+        _lblName.Left = Pad;
+        Controls.Add(_lblName);
+
         _lblAiDot = new Label();
         _lblAiDot.AutoSize = true;
-        _lblAiDot.Text = "AI";
-        _lblAiDot.BackColor = Theme.TitleBg;
+        _lblAiDot.Text = "AI idle";
+        _lblAiDot.BackColor = Theme.Bg;
         _lblAiDot.ForeColor = Theme.Dim;
-        _lblAiDot.Font = new Font("Consolas", 10f, FontStyle.Bold);
-        _lblAiDot.Top = 5;
-        _titleBar.Controls.Add(_lblTitle);
-        _titleBar.Controls.Add(_lblAiDot);
-        Controls.Add(_titleBar);
+        _lblAiDot.Font = new Font("Consolas", 9f, FontStyle.Bold);
+        Controls.Add(_lblAiDot);
 
         // Big utilization number + sparkline
         _lblUtil = new Label();
@@ -995,8 +1058,8 @@ class GpuWidgetForm : Form
         _lblUtil.Text = "-- %";
         _lblUtil.BackColor = Theme.Bg;
         _lblUtil.ForeColor = Theme.Accent;
-        _lblUtil.Font = new Font("Consolas", 22f, FontStyle.Bold);
-        _lblUtil.Location = new Point(12, 30);
+        _lblUtil.Font = _fontUtil;
+        _lblUtil.Location = new Point(Pad, 30);
         Controls.Add(_lblUtil);
 
         _lblUtilNote = new Label();
@@ -1004,28 +1067,66 @@ class GpuWidgetForm : Form
         _lblUtilNote.Text = "GPU";
         _lblUtilNote.BackColor = Theme.Bg;
         _lblUtilNote.ForeColor = Theme.Dim;
-        _lblUtilNote.Font = new Font("Consolas", 8f);
-        _lblUtilNote.Location = new Point(120, 48);
+        _lblUtilNote.Font = _fontMicro;
         Controls.Add(_lblUtilNote);
 
         _spark = new SparkControl();
-        _spark.Location = new Point(FormWidth - 150 - 12, 32);
         Controls.Add(_spark);
 
-        // Memory meter
+        // separator under the header block
+        _sep1 = new Panel();
+        _sep1.BackColor = Theme.BarBg;
+        _sep1.Height = 1;
+        Controls.Add(_sep1);
+
+        // Memory meter: thin rounded segmented bar + caption + legend
         _memBar = new MemBarControl();
-        _memBar.Location = new Point(12, 84);
-        _memBar.Width = FormWidth - 24;
+        _memBar.Width = FormWidth - Pad * 2;
+        _memBar.Left = Pad;
         Controls.Add(_memBar);
 
-        _lblMem = new Label();
-        _lblMem.AutoSize = true;
-        _lblMem.Text = "VRAM -- / --";
-        _lblMem.BackColor = Theme.Bg;
-        _lblMem.ForeColor = Theme.Dim;
-        _lblMem.Font = new Font("Consolas", 8f);
-        _lblMem.Location = new Point(12, 97);
-        Controls.Add(_lblMem);
+        _lblMemCap = new Label();
+        _lblMemCap.AutoSize = true;
+        _lblMemCap.Text = "VRAM";
+        _lblMemCap.BackColor = Theme.Bg;
+        _lblMemCap.ForeColor = Theme.Dim;
+        _lblMemCap.Font = _fontMicro;
+        _lblMemCap.Left = Pad;
+        Controls.Add(_lblMemCap);
+
+        _lblMemVal = new Label();
+        _lblMemVal.AutoSize = false;
+        _lblMemVal.Text = "-- / -- GB";
+        _lblMemVal.BackColor = Theme.Bg;
+        _lblMemVal.ForeColor = Theme.Fg;
+        _lblMemVal.Font = _fontSmall;
+        _lblMemVal.Width = 170;
+        _lblMemVal.Height = 15;
+        _lblMemVal.TextAlign = ContentAlignment.MiddleRight;
+        Controls.Add(_lblMemVal);
+
+        _lblLegAi = new Label();
+        _lblLegAi.AutoSize = true;
+        _lblLegAi.Text = "\u25cf AI --";
+        _lblLegAi.BackColor = Theme.Bg;
+        _lblLegAi.ForeColor = Theme.Accent;
+        _lblLegAi.Font = _fontMicro;
+        _lblLegAi.Left = Pad;
+        Controls.Add(_lblLegAi);
+
+        _lblLegOther = new Label();
+        _lblLegOther.AutoSize = true;
+        _lblLegOther.Text = "\u25cf other --";
+        _lblLegOther.BackColor = Theme.Bg;
+        _lblLegOther.ForeColor = Theme.Other;
+        _lblLegOther.Font = _fontMicro;
+        Controls.Add(_lblLegOther);
+
+        // separator above the process section
+        _sep2 = new Panel();
+        _sep2.BackColor = Theme.BarBg;
+        _sep2.Height = 1;
+        Controls.Add(_sep2);
 
         // Stat grid
         _vTemp = new StatRow("Temp", FormWidth);
@@ -1048,10 +1149,10 @@ class GpuWidgetForm : Form
         // AI section
         _lblAiTitle = new Label();
         _lblAiTitle.AutoSize = true;
-        _lblAiTitle.Text = "GPU processes";
+        _lblAiTitle.Text = "GPU PROCESSES";
         _lblAiTitle.BackColor = Theme.Bg;
         _lblAiTitle.ForeColor = Theme.Dim;
-        _lblAiTitle.Font = new Font("Consolas", 8f);
+        _lblAiTitle.Font = _fontMicro;
         Controls.Add(_lblAiTitle);
 
         _lblSummary = new Label();
@@ -1059,7 +1160,7 @@ class GpuWidgetForm : Form
         _lblSummary.Text = "";
         _lblSummary.BackColor = Theme.Bg;
         _lblSummary.ForeColor = Theme.Dim;
-        _lblSummary.Font = new Font("Consolas", 8f);
+        _lblSummary.Font = _fontMicro;
         Controls.Add(_lblSummary);
 
         // Footer
@@ -1068,15 +1169,18 @@ class GpuWidgetForm : Form
         _lblFooter.Text = "";
         _lblFooter.BackColor = Theme.Bg;
         _lblFooter.ForeColor = Theme.Dim;
-        _lblFooter.Font = new Font("Consolas", 8f);
+        _lblFooter.Font = _fontMicro;
         Controls.Add(_lblFooter);
 
         // Hover tooltips
-        AttachTip(_lblTitle, "gpu_name");
+        AttachTip(_lblName, "gpu_name");
         AttachTip(_lblUtil, "gpu");
         AttachTip(_spark, "spark");
         AttachTip(_memBar, "vram");
-        AttachTip(_lblMem, "vram");
+        AttachTip(_lblMemCap, "vram");
+        AttachTip(_lblMemVal, "vram");
+        AttachTip(_lblLegAi, "vram");
+        AttachTip(_lblLegOther, "vram");
         AttachTip(_vTemp.Val, "temp");
         AttachTip(_vPower.Val, "power");
         AttachTip(_vPState.Val, "pstate");
@@ -1182,10 +1286,16 @@ class GpuWidgetForm : Form
 
     private void AttachTip(Control c, string key)
     {
+        AttachTipEx(c, key, "");
+    }
+
+    private void AttachTipEx(Control c, string key, string extra)
+    {
         c.MouseEnter += delegate(object s, EventArgs e)
         {
             _tipPending = c;
             _tipPendingKey = key;
+            _tipPendingExtra = extra;
             _tipTimer.Stop();
             _tipTimer.Start();
         };
@@ -1204,6 +1314,10 @@ class GpuWidgetForm : Form
         _tipTimer.Stop();
         if (_tipPending == null) return;
         string text = TooltipText(_tipPendingKey);
+        if (!string.IsNullOrEmpty(text) && !string.IsNullOrEmpty(_tipPendingExtra))
+        {
+            text = text + "\n\n" + _tipPendingExtra;
+        }
         if (string.IsNullOrEmpty(text)) return;
         TooltipForm tip = new TooltipForm(text);
         Point screen = _tipPending.PointToScreen(
@@ -1422,39 +1536,124 @@ class GpuWidgetForm : Form
 
     // -- layout -----------------------------------------------------------------
 
+    // Strip the vendor prefix so long card names fit the header; the full
+    // name stays available through the tooltip.
+    private static string ShortName(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return "Unknown GPU";
+        if (name.StartsWith("NVIDIA ", StringComparison.OrdinalIgnoreCase))
+            return name.Substring(7);
+        return name;
+    }
+
+    // Truncate with an ellipsis only when the text cannot fit (last resort).
+    private static string Elide(string text, Font font, int maxWidth)
+    {
+        if (text == null) return "";
+        if (maxWidth < 8) return "";
+        Size full = TextRenderer.MeasureText(text, font);
+        if (full.Width <= maxWidth) return text;
+        const string ell = "\u2026";
+        string s = text;
+        while (s.Length > 0 &&
+               TextRenderer.MeasureText(s + ell, font).Width > maxWidth)
+        {
+            s = s.Substring(0, s.Length - 1);
+        }
+        return s.TrimEnd() + ell;
+    }
+
+    private static string FmtGiB(double? mib)
+    {
+        if (!mib.HasValue) return "--";
+        return (mib.Value / 1024.0).ToString("0.0",
+            CultureInfo.InvariantCulture) + " GB";
+    }
+
     private void DoLayout()
     {
-        _titleBar.Width = FormWidth;
-        _lblAiDot.Left = FormWidth - _lblAiDot.PreferredWidth - 10;
-        _lblUtilNote.Left = _lblUtil.Left + _lblUtil.PreferredWidth + 6;
-        _memBar.Width = FormWidth - 24;
-        foreach (StatRow row in new StatRow[] { _vTemp, _vPower, _vPState, _vClocks,
-                _vFan, _vPcie, _vEncDec, _vCpu })
+        int content = FormWidth - Pad * 2;
+
+        // header row: idx + name (ellipsized to what is left) + AI dot
+        _lblAiDot.Left = FormWidth - Pad - _lblAiDot.PreferredWidth;
+        _lblName.Left = _lblIdx.Left + _lblIdx.PreferredWidth + 8;
+        int nameW = _lblAiDot.Left - 10 - _lblName.Left;
+        if (nameW < 60) nameW = 60;
+        _lblName.Width = nameW;
+        if (_lastData != null)
         {
-            row.Width = FormWidth;
-            row.Val.Width = FormWidth - 24;
+            _lblName.Text = Elide(ShortName(_lastData.Name), _fontName, nameW);
         }
 
-        int y = 116;
+        _lblUtilNote.Left = _lblUtil.Left + _lblUtil.PreferredWidth + 6;
+        _spark.Left = FormWidth - Pad - _spark.Width;
+
+        _sep1.Width = content;
+        _sep1.Left = Pad;
+        _sep2.Width = content;
+        _sep2.Left = Pad;
+        _memBar.Width = content;
+
+        _lblMemVal.Left = FormWidth - Pad - _lblMemVal.Width;
+        _lblLegOther.Left = FormWidth - Pad - _lblLegOther.PreferredWidth;
+
         StatRow[] rows = new StatRow[] { _vTemp, _vPower, _vPState, _vClocks,
             _vFan, _vPcie, _vEncDec, _vCpu };
         foreach (StatRow row in rows)
         {
-            row.Top = y;
-            y += 20;
+            row.Width = FormWidth;
+            row.Val.Width = FormWidth - Pad * 2;
         }
-        y += 4;
+
+        int y = 8;
+        _lblIdx.Top = y + 3;
+        _lblName.Top = y;
+        _lblAiDot.Top = y + 2;
+        y += 26;
+
+        _lblUtil.Top = y - 2;
+        _lblUtilNote.Top = y + 17;
+        _spark.Top = y;
+        y += 34 + 10;
+
+        _sep1.Top = y;
+        y += 1 + 9;
+
+        _memBar.Top = y;
+        y += 5 + 6;
+
+        _lblMemCap.Top = y + 1;
+        _lblMemVal.Top = y;
+        y += 15 + 1;
+
+        _lblLegAi.Top = y;
+        _lblLegOther.Top = y;
+        y += 14 + 7;
+
+        foreach (StatRow row in rows)
+        {
+            row.Top = y;
+            y += 19;
+        }
+        y += 5;
+
+        _sep2.Top = y;
+        y += 1 + 7;
+
+        _lblAiTitle.Left = Pad;
         _lblAiTitle.Top = y;
-        y += 15;
+        y += 16;
         foreach (Control c in _aiLines)
         {
             c.Top = y;
             y += 16;
         }
+        _lblSummary.Left = Pad;
         _lblSummary.Top = y;
         y += _lblSummary.PreferredHeight + 2;
+        _lblFooter.Left = Pad;
         _lblFooter.Top = y;
-        ClientSize = new Size(FormWidth, y + _lblFooter.PreferredHeight + 6);
+        ClientSize = new Size(FormWidth, y + _lblFooter.PreferredHeight + 8);
     }
 
     // -- tick / render -------------------------------------------------------------
@@ -1491,13 +1690,11 @@ class GpuWidgetForm : Form
         }
         _spark.Invalidate();
 
-        _lblTitle.Text = Consts.AppTitle + "  \u00b7  GPU " + data.Index +
-            "  \u00b7  " + data.Name;
-        _lblAiDot.Left = _titleBar.Width - _lblAiDot.PreferredWidth - 10;
+        _lblIdx.Text = "GPU " + data.Index;
+        // name text is (re)ellipsized in DoLayout against the current width
 
         _lblUtil.Text = Fmt(util, " %");
         _lblUtil.ForeColor = ColorFor(util, 70, 90);
-        _lblUtilNote.Left = _lblUtil.Left + _lblUtil.PreferredWidth + 6;
 
         // Memory meter
         _memBar.Segmented = _monitor.ProcMem.Available;
@@ -1506,14 +1703,19 @@ class GpuWidgetForm : Form
         _memBar.AiMem = data.AiMem;
         _memBar.OtherMem = data.OtherMem;
         _memBar.Invalidate();
-        string breakdown = "";
+        _lblMemVal.Text = FmtGiB(data.MemUsed) + " / " + FmtGiB(data.MemTotal);
         if (_monitor.ProcMem.Available)
         {
-            breakdown = "   AI " + FmtSize(data.AiMem) +
-                " \u00b7 other " + FmtSize(data.OtherMem);
+            _lblLegAi.Visible = true;
+            _lblLegOther.Visible = true;
+            _lblLegAi.Text = "\u25cf AI " + FmtGiB(data.AiMem);
+            _lblLegOther.Text = "\u25cf other " + FmtGiB(data.OtherMem);
         }
-        _lblMem.Text = "VRAM  " + Fmt(data.MemUsed) + " / " +
-            Fmt(data.MemTotal) + " MiB" + breakdown;
+        else
+        {
+            _lblLegAi.Visible = false;
+            _lblLegOther.Visible = false;
+        }
 
         // Stat rows
         _vTemp.Val.Text = Fmt(data.Temp, " \u00b0C");
@@ -1579,7 +1781,7 @@ class GpuWidgetForm : Form
         }
         _aiLines.Clear();
 
-        Font fontAi = new Font("Consolas", 9f);
+        Font fontAi = new Font("Consolas", 8.5f);
 
         // Ollama reports actual model names + VRAM footprint
         List<OllamaModel> models = data.OllamaModels;
@@ -1589,11 +1791,11 @@ class GpuWidgetForm : Form
             for (int i = 0; i < n; i++)
             {
                 OllamaModel m = models[i];
-                Label lbl = MakeAiLine(
-                    "  \u25b8 " + m.Name + "  (" + FmtSize(m.SizeMib) + ")",
-                    Theme.Accent, fontAi);
-                AttachTip(lbl, "ollama");
-                _aiLines.Add(lbl);
+                string memText = FmtSize(m.SizeMib);
+                string extra = m.Name + "  (" + memText + ")";
+                AddAiRow(fontAi,
+                    "\u25b8 " + m.Name, Theme.Accent, memText, Theme.Dim,
+                    "ollama", extra);
             }
         }
 
@@ -1612,14 +1814,15 @@ class GpuWidgetForm : Form
                 name = name.Replace("\\", "/");
                 int slash = name.LastIndexOf('/');
                 if (slash >= 0) name = name.Substring(slash + 1);
-                string suffix = "";
+                string memText = "";
                 if (app.Mem.HasValue && app.Mem.Value != 0)
                 {
-                    suffix = "  (" + Fmt(app.Mem, " MiB") + ")";
+                    memText = Fmt(app.Mem, " MiB");
                 }
-                Label lbl = MakeAiLine("  " + name + suffix, Theme.Fg, fontAi);
-                AttachTip(lbl, "proc");
-                _aiLines.Add(lbl);
+                string extra = name +
+                    (memText.Length > 0 ? "  (" + memText + ")" : "");
+                AddAiRow(fontAi, name, Theme.Fg, memText, Theme.Dim,
+                    "proc", extra);
             }
             if (apps.Count > 4)
             {
@@ -1665,6 +1868,52 @@ class GpuWidgetForm : Form
     {
         return (DateTime.UtcNow - new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc))
             .TotalSeconds;
+    }
+
+    // Compact process/model line: name on the left (ellipsized only if it
+    // must be), value right-aligned. Full text stays in the tooltip.
+    private void AddAiRow(Font font, string text, Color fg,
+        string memText, Color memColor, string tipKey, string tipExtra)
+    {
+        Panel row = new Panel();
+        row.BackColor = Theme.Bg;
+        row.Height = 16;
+        row.Width = FormWidth;
+        int memW = memText.Length > 0 ? 90 : 0;
+
+        Label name = new Label();
+        name.AutoSize = false;
+        name.BackColor = Theme.Bg;
+        name.ForeColor = fg;
+        name.Font = font;
+        name.Height = 16;
+        name.Left = Pad;
+        name.Width = FormWidth - Pad * 2 - memW - (memW > 0 ? 8 : 0);
+        name.Text = Elide(text, font, name.Width);
+
+        Label mem = new Label();
+        mem.AutoSize = false;
+        mem.BackColor = Theme.Bg;
+        mem.ForeColor = memColor;
+        mem.Font = font;
+        mem.Height = 16;
+        mem.Width = memW;
+        mem.Left = FormWidth - Pad - memW;
+        mem.TextAlign = ContentAlignment.MiddleRight;
+        mem.Text = memText;
+
+        row.Controls.Add(name);
+        row.Controls.Add(mem);
+        AttachDrag(row);
+        AttachDrag(name);
+        AttachDrag(mem);
+        if (tipKey != null)
+        {
+            AttachTipEx(name, tipKey, tipExtra);
+            AttachTipEx(mem, tipKey, tipExtra);
+        }
+        Controls.Add(row);
+        _aiLines.Add(row);
     }
 
     private Label MakeAiLine(string text, Color fg, Font font)
