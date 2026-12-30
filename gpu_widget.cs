@@ -769,18 +769,29 @@ class SparkControl : Control
         int h = ClientSize.Height;
         if (Data.Count == 0) return;
 
+        // GDI+ rejects point arrays shorter than two and NaN/Infinity
+        // coordinates ("Parameter is not valid"), which used to crash the
+        // widget on the very first sample. Sanitize and bail out early.
         double step = (double)w / Math.Max(1, Consts.HistoryLen - 1);
-        PointF[] points = new PointF[Data.Count];
+        List<PointF> pts = new List<PointF>();
+        double last = 0.0;
         for (int i = 0; i < Data.Count; i++)
         {
             double v = Data[i];
+            if (double.IsNaN(v) || double.IsInfinity(v)) continue;
             if (v < 0.0) v = 0.0;
             if (v > 100.0) v = 100.0;
             float x = (float)(i * step);
             float y = (float)(h - 2 - (v / 100.0) * (h - 5));
-            points[i] = new PointF(x, y);
+            pts.Add(new PointF(x, y));
+            last = v;
         }
-        double last = Data[Data.Count - 1];
+        using (Pen basePen = new Pen(Theme.BarBg, 1))
+        {
+            g.DrawLine(basePen, 0, h - 1, w, h - 1);
+        }
+        if (pts.Count < 2) return;
+        PointF[] points = pts.ToArray();
         Color color = last < 70 ? Theme.Accent : (last < 90 ? Theme.Warn : Theme.Hot);
 
         // soft translucent fill under the curve
@@ -800,10 +811,6 @@ class SparkControl : Control
             pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
             pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
             g.DrawLines(pen, points);
-        }
-        using (Pen basePen = new Pen(Theme.BarBg, 1))
-        {
-            g.DrawLine(basePen, 0, h - 1, w, h - 1);
         }
     }
 }
@@ -1977,8 +1984,44 @@ static class Program
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        // Log unexpected UI-thread errors to gpu_crash.log instead of
+        // showing the raw .NET dialog, and keep the widget alive.
+        Application.SetUnhandledExceptionMode(
+            UnhandledExceptionMode.CatchException);
+        Application.ThreadException += new ThreadExceptionEventHandler(OnThreadException);
+        AppDomain.CurrentDomain.UnhandledException +=
+            new UnhandledExceptionEventHandler(OnDomainException);
         Application.Run(new GpuWidgetForm(monitor));
         return 0;
+    }
+
+    private static void OnThreadException(object sender,
+        ThreadExceptionEventArgs e)
+    {
+        LogCrash(e.Exception);
+    }
+
+    private static void OnDomainException(object sender,
+        UnhandledExceptionEventArgs e)
+    {
+        LogCrash(e.ExceptionObject as Exception);
+    }
+
+    private static void LogCrash(Exception exc)
+    {
+        try
+        {
+            string path = Path.Combine(
+                Path.GetDirectoryName(Application.ExecutablePath) ?? ".",
+                "gpu_crash.log");
+            string text = exc == null
+                ? "unknown"
+                : exc.GetType().Name + ": " + exc.Message +
+                  Environment.NewLine + exc.StackTrace;
+            File.AppendAllText(path, DateTime.Now.ToString("s") + "  " +
+                text + Environment.NewLine);
+        }
+        catch (Exception) { }
     }
 
     // Write a line to the parent console if there is one, and always keep a
