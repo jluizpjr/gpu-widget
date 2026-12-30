@@ -46,6 +46,20 @@ active GPU processes](docs/screenshot.png)
 - **Python 3.9+** with tkinter (the standard installer from
   [python.org](https://www.python.org/downloads/) includes it)
 
+## Standalone .exe (no Python required)
+
+Build a single-file Windows executable with [PyInstaller](https://pyinstaller.org):
+
+```
+pip install pyinstaller
+pyinstaller --onefile --noconsole --name GpuWidget gpu_widget.py
+```
+
+The result is `dist\GpuWidget.exe` (~11 MB) — drop it anywhere, put a
+shortcut in `shell:startup`, done. Some antivirus tools flag PyInstaller
+one-file exes; if yours complains, build from source instead or add an
+exclusion.
+
 ## Usage
 
 ```bat
