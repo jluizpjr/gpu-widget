@@ -1688,6 +1688,9 @@ class GpuWidgetForm : Form
             _historyPower.Add(data.PowerDraw.Value);
             while (_historyPower.Count > Consts.HistoryLen) _historyPower.RemoveAt(0);
         }
+        // Feed the sparkline control with the utilization history.
+        _spark.Data.Clear();
+        _spark.Data.AddRange(_historyUtil);
         _spark.Invalidate();
 
         _lblIdx.Text = "GPU " + data.Index;
