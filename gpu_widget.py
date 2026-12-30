@@ -67,6 +67,7 @@ NVIDIA_FIELDS = ",".join([
     "temperature.gpu",
     "power.draw", "power.limit",
     "clocks.current.graphics", "clocks.current.memory",
+    "clocks.max.graphics", "clocks.max.memory",
     "pstate", "fan.speed",
     "pcie.link.gen.current",
     "utilization.encoder", "utilization.decoder",
@@ -184,6 +185,8 @@ class GpuMonitor:
             "power_limit": _to_float(data.get("power.limit", "")),
             "clock_gpu": _to_float(data.get("clocks.current.graphics", "")),
             "clock_mem": _to_float(data.get("clocks.current.memory", "")),
+            "clock_gpu_max": _to_float(data.get("clocks.max.graphics", "")),
+            "clock_mem_max": _to_float(data.get("clocks.max.memory", "")),
             "pstate": (data.get("pstate") or "").strip(),
             "fan": _to_float(data.get("fan.speed", "")),
             "pcie_gen": _to_float(data.get("pcie.link.gen.current", "")),
@@ -251,6 +254,69 @@ class GpuMonitor:
 # Widget UI
 # --------------------------------------------------------------------------
 
+class Tooltip:
+    """Small hover tooltip for tkinter widgets.
+
+    Shows a dark, GPU-aware explanation after a short hover delay.
+    The text is produced lazily by a getter so it can include live
+    values (memory totals, power limits, max clocks, ...).
+    """
+
+    DELAY_MS = 350
+    WIDTH = 340
+
+    def __init__(self, widget: tk.Widget, getter) -> None:
+        self.widget = widget
+        self.getter = getter
+        self.tip = None
+        self._after_id = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _event=None) -> None:
+        self._cancel()
+        self._after_id = self.widget.after(self.DELAY_MS, self._show)
+
+    def _cancel(self) -> None:
+        if self._after_id is not None:
+            self.widget.after_cancel(self._after_id)
+            self._after_id = None
+
+    def _hide(self, _event=None) -> None:
+        self._cancel()
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+    def _show(self) -> None:
+        self._after_id = None
+        if self.tip is not None:
+            return
+        try:
+            text = self.getter()
+        except Exception:
+            return
+        if not text:
+            return
+        self.tip = top = tk.Toplevel(self.widget)
+        top.wm_overrideredirect(True)
+        top.attributes("-topmost", True)
+        label = tk.Label(
+            top, text=text, justify="left",
+            bg="#11111b", fg=FG, font=("Consolas", 9),
+            wraplength=self.WIDTH, relief="solid", bd=1,
+            padx=10, pady=7)
+        label.pack()
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        # keep the tooltip on screen
+        screen_w = self.widget.winfo_screenwidth()
+        if x + self.WIDTH + 30 > screen_w:
+            x = max(0, screen_w - self.WIDTH - 30)
+        top.wm_geometry(f"+{x}+{y}")
+
+
 class GpuWidget:
     def __init__(self, root: tk.Tk, monitor: GpuMonitor) -> None:
         self.root = root
@@ -260,6 +326,7 @@ class GpuWidget:
         self.interval_ms = 1000
         self.topmost = True
         self.error_shown = False
+        self.last_data: dict = {}
 
         root.title(APP_TITLE)
         root.configure(bg=BG)
@@ -355,6 +422,128 @@ class GpuWidget:
         self.lbl_footer.grid(row=2, column=0, columnspan=2, sticky="ew",
                              padx=12, pady=(0, 6))
         self.root.columnconfigure(0, weight=1)
+
+        # Hover tooltips ---------------------------------------------------
+        self._tip(self.lbl_title, "gpu_name")
+        self._tip(self.lbl_util, "gpu")
+        self._tip(self.spark, "spark")
+        self._tip(self.mem_canvas, "vram")
+        self._tip(self.lbl_mem, "vram")
+        self._tip(self.v_temp, "temp")
+        self._tip(self.v_power, "power")
+        self._tip(self.v_pstate, "pstate")
+        self._tip(self.v_clocks, "clocks")
+        self._tip(self.v_fan, "fan")
+        self._tip(self.v_pcie, "pcie")
+        self._tip(self.v_encdec, "encdec")
+        self._tip(self.v_cpu, "cpu")
+        self._tip(self.lbl_ai_dot, "ai")
+        self._tip(self.lbl_summary, "summary")
+
+    def _tip(self, widget: tk.Widget, key: str) -> None:
+        Tooltip(widget, lambda k=key: self._tooltip_text(k))
+
+    def _tooltip_text(self, key: str) -> str:
+        d = self.last_data
+        if not d:
+            return ""
+        name = d.get("name", "this GPU")
+        mem_total = self._fmt(d.get("mem_total"))
+        pwr_limit = self._fmt(d.get("power_limit"))
+        gmax = self._fmt(d.get("clock_gpu_max"))
+        mmax = self._fmt(d.get("clock_mem_max"))
+
+        texts = {
+            "gpu_name": (
+                f"{name}\n"
+                f"The GPU this widget monitors (index {d.get('index', '?')}). "
+                "All ranges below are shown for this card."),
+            "gpu": (
+                "GPU Utilization\n"
+                "Share of time the shader cores were busy (0-100%).\n"
+                "Local LLMs: prompt processing spikes to 90-100%; token "
+                "generation usually sits at 30-80% because it is limited by "
+                "memory bandwidth, not compute."),
+            "spark": (
+                "Utilization history\n"
+                "Rolling chart of GPU utilization over roughly the last "
+                f"{HISTORY_LEN} samples (about {HISTORY_LEN * self.interval_ms / 60000:.0f} "
+                "minutes at the current refresh rate).\n"
+                "Color follows the latest value: green < 70%, yellow < 90%, "
+                "red >= 90%."),
+            "vram": (
+                "VRAM Usage\n"
+                f"Video memory in use vs. the total on this card "
+                f"({mem_total} MiB).\n"
+                "A loaded LLM keeps its weights plus KV cache resident, so a "
+                "high value while AI processes are listed is normal - it "
+                "does not mean the GPU is computing hard (see GPU %)."),
+            "temp": (
+                "GPU Temperature\n"
+                "Graphics die temperature in degrees Celsius.\n"
+                "Typical range on this card: ~30-50 C idle, 60-85 C under "
+                "load. Modern NVIDIA cards start throttling around 83-91 C."),
+            "power": (
+                "Power Usage\n"
+                f"Board power draw vs. the configured limit "
+                f"({pwr_limit} W on this card).\n"
+                "Idle: ~15-60 W. Prompt processing or training can push "
+                "close to the limit; sustained draws near it may reduce "
+                "boost clocks."),
+            "pstate": (
+                "P-State (power state)\n"
+                "The GPU's idle/performance state: P0 = maximum "
+                "performance, P8 = deepest idle.\n"
+                "Idle desktop: P5-P8. A loaded LLM or inference burst "
+                "usually holds P0-P2. Lower number = more performance."),
+            "clocks": (
+                "Clock Speeds\n"
+                f"Current graphics / memory clocks vs. this card's "
+                f"maxima (graphics up to {gmax} MHz, memory up to {mmax} "
+                "MHz).\n"
+                "Clocks drop in deep P-states and ramp up under load."),
+            "fan": (
+                "Fan Speed\n"
+                "Cooling fan duty cycle (0-100%).\n"
+                "Many cards keep fans stopped below a temperature "
+                "threshold (0 dB / fan-stop mode), so 0% at low temps is "
+                "normal, not a fault."),
+            "pcie": (
+                "PCIe Link Generation\n"
+                "Current PCIe generation of the GPU link.\n"
+                "Gen 4 x16 ~= 32 GB/s, Gen 3 x16 ~= 16 GB/s. The link may "
+                "downshift when idle to save power - it ramps back up under "
+                "load, which is normal."),
+            "encdec": (
+                "Encoder / Decoder Utilization\n"
+                "Load of the dedicated NVENC / NVDEC media engines "
+                "(0-100%).\n"
+                "Expected to be 0% for LLM workloads; useful when streaming, "
+                "recording or transcoding video."),
+            "cpu": (
+                "CPU Load\n"
+                "Overall processor busy percentage (0-100%).\n"
+                "Helps spot CPU-side bottlenecks such as prompt "
+                "tokenization or layers offloaded to the CPU."),
+            "ai": (
+                "AI Activity\n"
+                "Green when at least one recognized AI/LLM process "
+                "(Ollama, llama.cpp, vLLM, CUDA/Python apps...) is using "
+                "the GPU.\n"
+                "Under Windows WDDM the driver lists every GPU process, so "
+                "only known AI runtimes are highlighted here."),
+            "summary": (
+                "AI Session Average\n"
+                "Average GPU utilization while AI processes were loaded - "
+                "the effective compute your LLM actually got, averaged over "
+                "the whole session, not just an instant snapshot."),
+            "proc": (
+                "GPU Process\n"
+                "A process currently holding GPU resources, matched against "
+                "known AI/LLM runtimes. Per-process VRAM is not reported by "
+                "the driver under Windows WDDM."),
+        }
+        return texts.get(key, "")
 
     # -- events -------------------------------------------------------------
 
@@ -471,6 +660,7 @@ class GpuWidget:
                                bg=BG, fg=FG, font=("Consolas", 9),
                                anchor="w")
                 lbl.pack(fill="x", padx=12)
+                Tooltip(lbl, lambda: self._tooltip_text("proc"))
                 self.ai_lines.append(lbl)
             if len(apps) > 4:
                 more = tk.Label(self.ai_frame,
@@ -509,6 +699,7 @@ class GpuWidget:
         self.root.after(self.interval_ms, self._tick)
 
     def _render(self, data: dict) -> None:
+        self.last_data = data
         util = data["util"]
         self.history_util.append(util if util is not None else 0.0)
         if data["power_draw"] is not None:
