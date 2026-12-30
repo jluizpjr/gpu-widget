@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import re
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 
@@ -46,6 +48,7 @@ ACCENT = "#a6e3a1"      # healthy / active green
 WARN = "#f9e2af"        # warning yellow
 HOT = "#f38ba8"         # hot / critical red
 BAR_BG = "#313244"      # meter background
+OTHER = "#89b4fa"       # non-AI GPU apps (blue)
 
 HISTORY_LEN = 120       # sparkline history samples
 AI_SUMMARY_SECS = 120   # keep "last AI run" summary visible this long
@@ -143,12 +146,94 @@ class CpuLoad:
         return result
 
 
+class ProcGpuMemory:
+    """Per-process dedicated GPU memory on Windows.
+
+    Under WDDM, nvidia-smi cannot report per-process VRAM, but the
+    'GPU Process Memory\\Dedicated Usage' performance counters can -
+    this is the same source Task Manager uses. We sample them with
+    ``typeperf`` in a background thread (it re-enumerates counter
+    instances on every run, so processes coming and going are picked
+    up) and cache the latest {pid: MiB} snapshot for the UI.
+    """
+
+    COUNTER = r"\GPU Process Memory(*)\Dedicated Usage"
+    REFRESH_SECS = 10
+
+    def __init__(self) -> None:
+        self.available = False
+        self._per_pid: dict[tuple[int, str], float] = {}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        if sys.platform == "win32":
+            self._thread = threading.Thread(target=self._loop, daemon=True)
+            self._thread.start()
+
+    # -- background sampler ---------------------------------------------------
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                snapshot = self._collect()
+                with self._lock:
+                    self._per_pid = snapshot
+                    self.available = True
+            except Exception:
+                pass
+            self._stop.wait(self.REFRESH_SECS)
+
+    def _collect(self) -> dict[int, float]:
+        import csv
+        import io
+        proc = subprocess.run(
+            ["typeperf", self.COUNTER, "-sc", "1"],
+            capture_output=True, text=True, timeout=30,
+            creationflags=_no_window_flags(),
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or "typeperf failed")
+        # Keep only real CSV lines (header + one sample); typeperf may
+        # print status messages around them.
+        lines = [ln for ln in proc.stdout.splitlines()
+                 if ln.startswith('"')]
+        if len(lines) < 2:
+            raise RuntimeError("no CSV data from typeperf")
+        header = next(csv.reader(io.StringIO(lines[0])))
+        values = next(csv.reader(io.StringIO(lines[1])))
+        snapshot: dict[tuple[int, str], float] = {}
+        for name, value in zip(header[1:], values[1:]):
+            match = re.search(r"pid_(\d+)_luid_(\S+?)_phys_", name)
+            if not match:
+                continue
+            try:
+                mib = float(value) / (1024 * 1024)
+            except ValueError:
+                continue
+            if mib > 0:
+                key = (int(match.group(1)), match.group(2))
+                snapshot[key] = snapshot.get(key, 0.0) + mib
+        return snapshot
+
+    # -- public API -----------------------------------------------------------
+
+    def sample(self) -> dict[tuple[int, str], float]:
+        """Latest {(pid, luid): dedicated MiB} snapshot.
+
+        Empty until the first typeperf run completes. The LUID part
+        distinguishes physical adapters, so multi-GPU systems do not
+        get mixed up.
+        """
+        with self._lock:
+            return dict(self._per_pid)
+
+
 class GpuMonitor:
     """Collects GPU + CPU stats by shelling out to nvidia-smi."""
 
     def __init__(self) -> None:
         self.smi = _find_nvidia_smi()
         self.cpu = CpuLoad()
+        self.proc_mem = ProcGpuMemory()
         # AI session tracking: "effective GPU usage while running LLMs"
         self.session: dict | None = None   # active: {start, samples: []}
         self.last_session: dict | None = None  # finished: {avg, duration}
@@ -219,13 +304,70 @@ class GpuMonitor:
 
     # -- session bookkeeping ---------------------------------------------
 
+    def _ollama_models(self):
+        """Best-effort model list from a local Ollama server, if any."""
+        try:
+            import json
+            import urllib.request
+            req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/ps",
+                headers={"Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=1.0) as resp:
+                models = json.load(resp).get("models", [])
+            return [(m.get("name", "?"),
+                     (m.get("size_vram") or m.get("size") or 0) / 1e6)
+                    for m in models]
+        except Exception:
+            return None
+
     def sample(self) -> dict:
         data = self._query_gpu()
-        apps = [a for a in self._query_compute_apps()
+        all_apps = self._query_compute_apps()
+        apps = [a for a in all_apps
                 if self.is_ai_process(a.get("name", ""))]
         data["apps"] = apps
         data["cpu"] = self.cpu.percent()
         now = time.time()
+
+        # Per-process dedicated VRAM from Windows GPU memory counters.
+        # Keys are (pid, adapter LUID); group by adapter and keep the one
+        # being monitored: the adapter hosting AI processes, or failing
+        # that, the adapter with the most GPU memory in use.
+        per = self.proc_mem.sample()
+        ai_pids = {int(a["pid"]) for a in apps if a["pid"].isdigit()}
+        groups: dict[str, dict[int, float]] = {}
+        for (pid, luid), mib in per.items():
+            groups.setdefault(luid, {})
+            groups[luid][pid] = groups[luid].get(pid, 0.0) + mib
+
+        def _adapter_score(luid):
+            usage = groups[luid]
+            ai = sum(v for p, v in usage.items() if p in ai_pids)
+            return (ai, sum(usage.values()))
+
+        target = (max(groups, key=_adapter_score) if groups else None)
+        target_usage = groups.get(target, {}) if target else {}
+
+        for app in apps:
+            if app["pid"].isdigit():
+                app["mem"] = target_usage.get(int(app["pid"]), app["mem"])
+        ai_mem = sum(v for p, v in target_usage.items() if p in ai_pids)
+        # "Other apps" is derived from the driver-reported total so the
+        # bar segments always add up, even when a per-process counter
+        # misbehaves (some apps report impossible dedicated usage).
+        mem_used = data.get("mem_used")
+        if mem_used:
+            ai_mem = min(ai_mem, mem_used)
+            data["ai_mem"] = ai_mem
+            data["other_mem"] = max(0.0, mem_used - ai_mem)
+        else:
+            data["ai_mem"] = ai_mem
+            data["other_mem"] = sum(target_usage.values()) - ai_mem
+
+        # Optional Ollama enrichment: real model names + VRAM footprint
+        data["ollama_models"] = (
+            self._ollama_models()
+            if any("ollama" in a["name"].lower() for a in apps) else None)
 
         if apps:
             if self.session is None:
@@ -475,9 +617,13 @@ class GpuWidget:
                 "VRAM Usage\n"
                 f"Video memory in use vs. the total on this card "
                 f"({mem_total} MiB).\n"
-                "A loaded LLM keeps its weights plus KV cache resident, so a "
-                "high value while AI processes are listed is normal - it "
-                "does not mean the GPU is computing hard (see GPU %)."),
+                "Bar segments: green = AI/LLM processes, blue = other GPU "
+                "apps (browsers, desktop...), dark = free.\n"
+                "Note: the split between model weights, KV cache and "
+                "runtime overhead happens inside each inference engine and "
+                "is not exported to external tools. With Ollama running, "
+                "loaded model names and their footprint are shown in the "
+                "AI panel."),
             "temp": (
                 "GPU Temperature\n"
                 "Graphics die temperature in degrees Celsius.\n"
@@ -540,8 +686,15 @@ class GpuWidget:
             "proc": (
                 "GPU Process\n"
                 "A process currently holding GPU resources, matched against "
-                "known AI/LLM runtimes. Per-process VRAM is not reported by "
-                "the driver under Windows WDDM."),
+                "known AI/LLM runtimes. Its dedicated VRAM is read from the "
+                "Windows 'GPU Process Memory' counters - the same source "
+                "Task Manager uses."),
+            "ollama": (
+                "Ollama Model\n"
+                "A model currently loaded in Ollama, with its VRAM "
+                "footprint as reported by the Ollama server itself. The "
+                "weights vs. KV-cache split is internal to Ollama and not "
+                "exposed externally."),
         }
         return texts.get(key, "")
 
@@ -622,18 +775,43 @@ class GpuWidget:
         c.create_line(*points, fill=color, width=2)
         c.create_line(0, h - 1, w, h - 1, fill=BAR_BG)
 
-    def _draw_mem_meter(self, used, total) -> None:
+    def _draw_mem_meter(self, data: dict) -> None:
+        """Segmented VRAM bar: AI processes | other apps | free."""
         c = self.mem_canvas
         c.delete("all")
         w = int(c.winfo_width()) or 290
         h = 10
-        if total and total > 0 and used is not None:
+        total = data.get("mem_total")
+        used = data.get("mem_used")
+        if not (total and total > 0):
+            c.create_rectangle(0, 0, w, h, fill=BAR_BG, width=0)
+            return
+
+        ai = data.get("ai_mem") or 0.0
+        other = data.get("other_mem") or 0.0
+        segments = []
+        if self.monitor.proc_mem.available and (ai + other) > 0:
+            if ai > 0:
+                segments.append((ai, ACCENT))
+            if other > 0:
+                segments.append((other, OTHER))
+        elif used is not None:
             frac = max(0.0, min(1.0, used / total))
             color = (ACCENT if frac < 0.7 else
                      WARN if frac < 0.9 else HOT)
-            c.create_rectangle(0, 0, frac * w, h, fill=color, width=0)
-        else:
-            c.create_rectangle(0, 0, w, h, fill=BAR_BG, width=0)
+            segments.append((used, color))
+
+        x = 0.0
+        for value, color in segments:
+            x2 = min(float(w), x + (value / total) * w)
+            c.create_rectangle(x, 0, x2, h, fill=color, width=0)
+            x = x2
+
+    @staticmethod
+    def _fmt_size(mib) -> str:
+        if not mib:
+            return "0 MiB"
+        return f"{mib / 1024:.1f} GB" if mib >= 1024 else f"{mib:.0f} MiB"
 
     def _fmt(self, value, unit="", digits=0):
         if value is None:
@@ -647,6 +825,18 @@ class GpuWidget:
         for line in self.ai_lines:
             line.destroy()
         self.ai_lines.clear()
+
+        # Ollama reports actual model names + VRAM footprint
+        models = data.get("ollama_models")
+        if models:
+            for mname, msize in models[:3]:
+                lbl = tk.Label(self.ai_frame,
+                               text=f"  ▸ {mname}  ({self._fmt_size(msize)})",
+                               bg=BG, fg=ACCENT, font=("Consolas", 9),
+                               anchor="w")
+                lbl.pack(fill="x", padx=12)
+                Tooltip(lbl, lambda: self._tooltip_text("ollama"))
+                self.ai_lines.append(lbl)
 
         if apps:
             self.lbl_ai_dot.configure(fg=ACCENT, text="● AI ACTIVE")
@@ -714,10 +904,14 @@ class GpuWidget:
             fg=self._color_for(util, 70, 90))
         self._draw_sparkline()
 
-        self._draw_mem_meter(data["mem_used"], data["mem_total"])
+        self._draw_mem_meter(data)
+        breakdown = ""
+        if self.monitor.proc_mem.available:
+            breakdown = (f"   AI {self._fmt_size(data.get('ai_mem'))}"
+                         f" · other {self._fmt_size(data.get('other_mem'))}")
         self.lbl_mem.configure(
             text=f"VRAM  {self._fmt(data['mem_used'])} / "
-                 f"{self._fmt(data['mem_total'])} MiB")
+                 f"{self._fmt(data['mem_total'])} MiB{breakdown}")
 
         self.v_temp.configure(text=self._fmt(data["temp"], " °C"),
                               fg=self._color_for(data["temp"], 75, 85))

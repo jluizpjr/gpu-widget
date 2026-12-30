@@ -17,7 +17,11 @@ active GPU processes](docs/screenshot.png)
 ## Features
 
 - **GPU utilization** as a big number plus a rolling sparkline (last ~2 min)
-- **VRAM usage** with a color-coded meter (green → yellow → red)
+- **VRAM usage** as a segmented meter: green = AI/LLM processes, blue =
+  other GPU apps, dark = free. Per-process VRAM comes from the Windows
+  GPU memory counters (the same source Task Manager uses), because
+  nvidia-smi cannot report it under WDDM. When Ollama is running, loaded
+  model names and their VRAM footprint are shown too.
 - **Temperature**, **fan speed**, **PCIe link generation**
 - **Power draw vs. power limit** in watts
 - **P-State** — the GPU's idle/power state (P0 = max performance,
@@ -82,7 +86,7 @@ it from starting automatically, delete the shortcut from the Startup folder.
 | Metric | Meaning |
 | --- | --- |
 | GPU | 3D/compute utilization — how busy the shader cores are |
-| VRAM | Allocated vs. total video memory. A loaded LLM reserves most of it |
+| VRAM | Allocated vs. total video memory, segmented by AI processes vs. other GPU apps. A loaded LLM reserves most of it |
 | Temp | GPU die temperature (°C) |
 | Power | Current draw vs. configured power limit |
 | P-State | Performance state; P0 is max performance, higher numbers are deeper idle. This is the GPU equivalent of a CPU idle state |
@@ -106,6 +110,10 @@ to ordinary userspace APIs, so this widget shows the GPU's own idle states
   that is normal for llama.cpp/Ollama-style inference.
 - A model staying resident shows up in the AI panel even while idle; the
   "AI session" average covers the whole time it was loaded.
+- The split between **model weights, KV cache and runtime overhead**
+  happens inside each inference engine and is not exported to external
+  tools — no third-party widget can show it. With Ollama, the loaded
+  model names and their total footprint appear in the AI panel.
 
 ## Project layout
 
